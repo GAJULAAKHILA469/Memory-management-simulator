@@ -1,0 +1,320 @@
+import java.util.*;
+
+/**
+ * Memory Management Simulator
+ * - Contiguous allocation: First Fit, Best Fit, Worst Fit, Next Fit
+ * - Paging simulation: FIFO and LRU page replacement
+ *
+ * Simple console menu to allocate/deallocate/compact/display.
+ */
+public class MemoryManagementSimulator {
+    // Contiguous memory represented as list of blocks (free or allocated)
+    static class Block {
+        int start;
+        int size;
+        boolean free;
+        String pid; // process id or null
+
+        Block(int start, int size, boolean free, String pid) {
+            this.start = start;
+            this.size = size;
+            this.free = free;
+            this.pid = pid;
+        }
+
+        public String toString() {
+            return String.format("[%d..%d] size=%d %s %s",
+                    start, start + size - 1, size, free ? "FREE" : "USED", free ? "" : ("pid=" + pid));
+        }
+    }
+
+    // Contiguous memory state
+    List<Block> memory = new LinkedList<>();
+    int totalMemory;
+    int nextFitIndex = 0; // index to start next-fit search
+
+    public MemoryManagementSimulator(int totalMemory) {
+        this.totalMemory = totalMemory;
+        memory.add(new Block(0, totalMemory, true, null));
+    }
+
+    // allocate with policy: "FIRST", "BEST", "WORST", "NEXT"
+    public boolean allocateContiguous(String pid, int size, String policy) {
+        if (size <= 0 || pid == null || pid.isEmpty()) return false;
+        int chosenIndex = -1;
+        if (policy.equalsIgnoreCase("FIRST") || policy.equalsIgnoreCase("NEXT")) {
+            int startIdx = policy.equalsIgnoreCase("NEXT") ? nextFitIndex : 0;
+            int idx = 0;
+            int n = memory.size();
+            for (int k = 0; k < n; k++) {
+                int i = (startIdx + k) % n;
+                Block b = memory.get(i);
+                if (b.free && b.size >= size) {
+                    chosenIndex = i;
+                    break;
+                }
+            }
+            if (policy.equalsIgnoreCase("NEXT")) {
+                nextFitIndex = (chosenIndex == -1) ? nextFitIndex : chosenIndex;
+            }
+        } else if (policy.equalsIgnoreCase("BEST")) {
+            int bestSize = Integer.MAX_VALUE;
+            int idx = 0;
+            for (Block b : memory) {
+                if (b.free && b.size >= size && b.size < bestSize) {
+                    bestSize = b.size;
+                    chosenIndex = idx;
+                }
+                idx++;
+            }
+        } else if (policy.equalsIgnoreCase("WORST")) {
+            int worstSize = -1;
+            int idx = 0;
+            for (Block b : memory) {
+                if (b.free && b.size >= size && b.size > worstSize) {
+                    worstSize = b.size;
+                    chosenIndex = idx;
+                }
+                idx++;
+            }
+        } else {
+            System.out.println("Unknown policy: " + policy);
+            return false;
+        }
+
+        if (chosenIndex == -1) {
+            System.out.println("Allocation failed: no suitable block.");
+            return false;
+        }
+
+        Block chosen = memory.get(chosenIndex);
+        if (chosen.size == size) {
+            chosen.free = false;
+            chosen.pid = pid;
+        } else {
+            // split block
+            Block allocated = new Block(chosen.start, size, false, pid);
+            Block remaining = new Block(chosen.start + size, chosen.size - size, true, null);
+            // replace chosen with allocated + remaining
+            memory.remove(chosenIndex);
+            memory.add(chosenIndex, allocated);
+            memory.add(chosenIndex + 1, remaining);
+        }
+        System.out.printf("Allocated pid=%s size=%d using %s\n", pid, size, policy);
+        return true;
+    }
+
+    public boolean deallocate(String pid) {
+        boolean found = false;
+        ListIterator<Block> it = memory.listIterator();
+        while (it.hasNext()) {
+            Block b = it.next();
+            if (!b.free && pid.equals(b.pid)) {
+                b.free = true;
+                b.pid = null;
+                found = true;
+            }
+        }
+        if (!found) {
+            System.out.println("No block found for pid " + pid);
+            return false;
+        }
+        // merge adjacent free blocks
+        compactFreeBlocks();
+        System.out.println("Deallocated pid=" + pid);
+        return true;
+    }
+
+    // Merge adjacent free blocks (helper for deallocation)
+    private void compactFreeBlocks() {
+        ListIterator<Block> it = memory.listIterator();
+        while (it.hasNext()) {
+            Block cur = it.next();
+            if (!cur.free) continue;
+            if (it.hasNext()) {
+                Block next = it.next();
+                if (next.free) {
+                    // merge cur and next
+                    cur.size += next.size;
+                    cur.start = Math.min(cur.start, next.start);
+                    it.remove(); // remove next
+                    // step back one so cur remains current
+                    it.previous();
+                } else {
+                    it.previous(); // step back to next
+                }
+            }
+        }
+    }
+
+    // Full compaction: move all allocated blocks to start, combine frees to one block
+    public void compactMemory() {
+        List<Block> newMem = new LinkedList<>();
+        int nextStart = 0;
+        for (Block b : memory) {
+            if (!b.free) {
+                Block moved = new Block(nextStart, b.size, false, b.pid);
+                newMem.add(moved);
+                nextStart += b.size;
+            }
+        }
+        if (nextStart < totalMemory) {
+            newMem.add(new Block(nextStart, totalMemory - nextStart, true, null));
+        }
+        memory = newMem;
+        System.out.println("Memory compacted.");
+    }
+
+    public void displayMemory() {
+        System.out.println("------ MEMORY LAYOUT ------");
+        for (Block b : memory) System.out.println(b);
+        System.out.println("---------------------------");
+    }
+
+    // ------------------ Paging simulation -------------------
+    static class PageRequest {
+        String pid; // optional
+        int pageNumber;
+
+        PageRequest(String pid, int pageNumber) {
+            this.pid = pid;
+            this.pageNumber = pageNumber;
+        }
+    }
+
+    // Simulate paging for a sequence of page numbers with given number of frames and policy ("FIFO" or "LRU")
+    public static void simulatePaging(List<Integer> pageSeq, int framesCount, String policy) {
+        System.out.printf("Paging simulation: frames=%d policy=%s\n", framesCount, policy);
+        Set<Integer> frames = new HashSet<>();
+        Map<Integer, Integer> timeOfUse = new HashMap<>(); // for LRU: page->last used time
+        Queue<Integer> fifoQueue = new LinkedList<>();
+        int time = 0;
+        int hits = 0, faults = 0;
+
+        for (int p : pageSeq) {
+            time++;
+            if (frames.contains(p)) {
+                hits++;
+                if (policy.equalsIgnoreCase("LRU")) {
+                    timeOfUse.put(p, time);
+                }
+                System.out.printf("Time %d: page %d -> HIT\n", time, p);
+            } else {
+                faults++;
+                if (frames.size() < framesCount) {
+                    frames.add(p);
+                    fifoQueue.offer(p);
+                    timeOfUse.put(p, time);
+                } else {
+                    // need to replace
+                    int evict = -1;
+                    if (policy.equalsIgnoreCase("FIFO")) {
+                        evict = fifoQueue.poll();
+                        frames.remove(evict);
+                        System.out.printf("Time %d: evict page %d (FIFO)\n", time, evict);
+                    } else { // LRU
+                        // find page with smallest last used time
+                        int leastTime = Integer.MAX_VALUE;
+                        for (int q : frames) {
+                            int t = timeOfUse.getOrDefault(q, 0);
+                            if (t < leastTime) {
+                                leastTime = t;
+                                evict = q;
+                            }
+                        }
+                        frames.remove(evict);
+                        fifoQueue.remove(evict);
+                        System.out.printf("Time %d: evict page %d (LRU)\n", time, evict);
+                    }
+                    // insert p
+                    frames.add(p);
+                    fifoQueue.offer(p);
+                    timeOfUse.put(p, time);
+                }
+                System.out.printf("Time %d: page %d -> FAULT (loaded)\n", time, p);
+            }
+        }
+        System.out.println("Paging complete. Hits=" + hits + " Faults=" + faults + " Hit ratio=" + (hits * 1.0 / (hits + faults)));
+    }
+
+    // --------- Simple demo run with interactive menu ------------
+    public static void main(String[] args) {
+        Scanner sc = new Scanner(System.in);
+        MemoryManagementSimulator sim = new MemoryManagementSimulator(100); // default 100 units
+        System.out.println("Memory Management Simulator (Contiguous + Paging)");
+        while (true) {
+            System.out.println("\nMenu:");
+            System.out.println("1) Display memory layout");
+            System.out.println("2) Allocate contiguous");
+            System.out.println("3) Deallocate by pid");
+            System.out.println("4) Compact memory (full compaction)");
+            System.out.println("5) Simulate paging (FIFO/LRU)");
+            System.out.println("6) Quick demo");
+            System.out.println("0) Exit");
+            System.out.print("choice> ");
+            int ch;
+            try { ch = Integer.parseInt(sc.nextLine().trim()); } catch (Exception e) { ch = -1; }
+            if (ch == 0) break;
+            switch (ch) {
+                case 1:
+                    sim.displayMemory();
+                    break;
+                case 2:
+                    System.out.print("pid (string): ");
+                    String pid = sc.nextLine().trim();
+                    System.out.print("size (int): ");
+                    int size = Integer.parseInt(sc.nextLine().trim());
+                    System.out.print("policy (FIRST/BEST/WORST/NEXT): ");
+                    String policy = sc.nextLine().trim().toUpperCase();
+                    sim.allocateContiguous(pid, size, policy);
+                    break;
+                case 3:
+                    System.out.print("pid to deallocate: ");
+                    String dp = sc.nextLine().trim();
+                    sim.deallocate(dp);
+                    break;
+                case 4:
+                    sim.compactMemory();
+                    break;
+                case 5:
+                    System.out.print("Enter frames count: ");
+                    int frames = Integer.parseInt(sc.nextLine().trim());
+                    System.out.print("Policy (FIFO/LRU): ");
+                    String pol = sc.nextLine().trim().toUpperCase();
+                    System.out.print("Enter page sequence (space-separated integers): ");
+                    String line = sc.nextLine();
+                    String[] parts = line.trim().split("\\s+");
+                    List<Integer> seq = new ArrayList<>();
+                    for (String p : parts) {
+                        if (p.length() == 0) continue;
+                        seq.add(Integer.parseInt(p));
+                    }
+                    simulatePaging(seq, frames, pol);
+                    break;
+                case 6:
+                    // Quick demo: allocate, deallocate, show fragmentation, compact
+                    System.out.println("Quick demo: allocate P1(10),P2(20),P3(15) using FIRST");
+                    sim.allocateContiguous("P1", 10, "FIRST");
+                    sim.allocateContiguous("P2", 20, "FIRST");
+                    sim.allocateContiguous("P3", 15, "FIRST");
+                    sim.displayMemory();
+                    System.out.println("Deallocate P2");
+                    sim.deallocate("P2");
+                    sim.displayMemory();
+                    System.out.println("Allocate P4(12) BEST");
+                    sim.allocateContiguous("P4", 12, "BEST");
+                    sim.displayMemory();
+                    System.out.println("Compact");
+                    sim.compactMemory();
+                    sim.displayMemory();
+                    System.out.println("Paging demo: pages 1 2 3 2 4 1 with 3 frames using LRU");
+                    simulatePaging(Arrays.asList(1,2,3,2,4,1), 3, "LRU");
+                    break;
+                default:
+                    System.out.println("Unknown choice");
+            }
+        }
+        System.out.println("Exiting simulator.");
+        sc.close();
+    }
+}
